@@ -1,0 +1,135 @@
+const CONFIG = {
+  API_KEY: "fb54a229fd5d42be9f8823baf71553dd",      
+  MASTER_SHEET: "PharmaNewsMaster", // Master sheet name
+  QUERY: '(pharmaceutical OR "life sciences" OR biotech) AND (financial OR earnings OR stock OR investment OR "FDA approval" OR merger OR acquisition)',
+  MAX_ARTICLES: 100                // Max articles per fetch
+};
+
+// MAIN FUNCTION - RUNS DAILY AT 9AM
+function dailyNewsFetch() {
+  try {
+    console.log("Starting daily news fetch...");
+    const newsData = fetchNews();
+    
+    if (newsData.length > 0) {
+      const addedCount = saveToMaster(newsData);
+      console.log(`Added ${addedCount} new articles at ${new Date()}`);
+    } else {
+      console.log("No new articles found");
+    }
+  } catch (error) {
+    console.error("Error in daily fetch:", error);
+  }
+}
+
+// SETUP TRIGGER ON FIRST RUN
+function initialize() {
+  ScriptApp.newTrigger('dailyNewsFetch')
+    .timeBased()
+    .atHour(9)                     // 9 AM
+    .everyDays(1)                  // Daily
+    .create();
+  
+  console.log("Trigger set for daily 9 AM execution");
+  SpreadsheetApp.getUi().alert("Success! Script will now run daily at 9 AM.");
+}
+
+// FETCH NEWS FROM API
+function fetchNews() {
+  const url = `https://newsapi.org/v2/everything?q=${
+    encodeURIComponent(CONFIG.QUERY)
+  }&apiKey=${
+    CONFIG.API_KEY
+  }&sortBy=publishedAt&language=en&pageSize=${
+    CONFIG.MAX_ARTICLES
+  }`;
+  
+  const response = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+  
+  if (response.getResponseCode() !== 200) {
+    throw new Error(`API Error: ${response.getContentText()}`);
+  }
+  
+  return processArticles(JSON.parse(response.getContentText()).articles || []);
+}
+
+// PROCESS ARTICLES
+function processArticles(articles) {
+  return articles.map(article => [
+    article.title || "No title",
+    article.source?.name || "Unknown",
+    article.url || "",
+    formatDate(article.publishedAt),
+    article.description || "",
+    classifyDealType(article.title),
+    "=HYPERLINK(\"" + article.url + "\",\"View Article\")"  // Clickable link
+  ]);
+}
+
+// SAVE TO MASTER SHEET
+function saveToMaster(articles) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let masterSheet = ss.getSheetByName(CONFIG.MASTER_SHEET);
+  
+  // Create sheet if missing
+  if (!masterSheet) {
+    masterSheet = ss.insertSheet(CONFIG.MASTER_SHEET);
+    masterSheet.appendRow([
+      "Title", "Source", "URL", "Date", 
+      "Description", "Deal Type", "Link"
+    ]);
+    // Format header
+    masterSheet.getRange(1, 1, 1, 7).setBackground("#333333").setFontColor("white");
+  }
+  
+  // Prevent duplicates
+  const existingUrls = getColumnData(masterSheet, 3); // URL column
+  const newArticles = articles.filter(article => !existingUrls.includes(article[2]));
+  
+  if (newArticles.length > 0) {
+    masterSheet.getRange(
+      masterSheet.getLastRow() + 1,
+      1,
+      newArticles.length,
+      newArticles[0].length
+    ).setValues(newArticles);
+    
+    // Auto-resize columns
+    masterSheet.autoResizeColumns(1, 7);
+  }
+  
+  return newArticles.length;
+}
+
+// HELPER FUNCTIONS
+function getColumnData(sheet, colNum) {
+  if (sheet.getLastRow() <= 1) return [];
+  return sheet.getRange(2, colNum, sheet.getLastRow() - 1, 1).getValues().flat();
+}
+
+function classifyDealType(title) {
+  if (!title) return "";
+  title = title.toLowerCase();
+  if (title.includes("merger")) return "Merger";
+  if (title.includes("acquisition")) return "Acquisition";
+  if (title.includes("buyout")) return "Buyout";
+  return "";
+}
+
+function formatDate(dateString) {
+  try {
+    return Utilities.formatDate(
+      new Date(dateString), 
+      Session.getScriptTimeZone(), 
+      "MMM d, yyyy h:mm a"
+    );
+  } catch {
+    return dateString;
+  }
+}
+
+// RUN THIS AFTER PASTING SCRIPT
+function setup() {
+  initialize(); // Sets the daily trigger
+  dailyNewsFetch(); // Immediate test run
+}
